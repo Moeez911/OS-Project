@@ -1,0 +1,7 @@
+*.o
+/jobrunner
+/results.txt
+/test-results.txt
+/tests/tmp/
+core
+core.*

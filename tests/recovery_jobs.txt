@@ -1,0 +1,5 @@
+1 SLEEP 1
+2 SLEEP 1
+3 PRIME 50000
+4 SUM tests/numbers.txt
+5 SLEEP 0

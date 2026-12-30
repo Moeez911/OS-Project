@@ -1,46 +1,60 @@
 # Multi-Process Job Runner with Worker Recovery
 
-A C / POSIX Operating Systems lab project (M6, Medium) for Ubuntu Linux.
+A C11 / POSIX Operating Systems lab project (M6, Medium) for Ubuntu Linux. One manager process distributes independent jobs to a configurable pool of child workers, collects results through IPC pipes, detects worker failures with waitpid(), and starts replacement workers.
 
-The application uses one manager process and a configurable pool of worker processes. The manager distributes jobs through a pipe, collects results through a second pipe, records execution details, detects worker failures with `waitpid()`, starts replacement workers, and reports jobs for which no result was received.
+## Documentation
 
-## Project documents
+- Project guide: docs/PROJECT_GUIDE.md
+- Technical design: docs/DESIGN.md
+- Testing: docs/TESTING.md
+- Viva preparation: docs/VIVA_GUIDE.md
+- Original Codex task specification: CODEX_TASK.md
 
-- [Project specification and learning guide](docs/PROJECT_GUIDE.md)
-- [Codex implementation instructions](CODEX_TASK.md)
-- [Testing plan](docs/TESTING.md)
+## Requirements
 
-## Target platform
+- Ubuntu Linux (or another Linux distribution with POSIX process APIs)
+- GCC, Make and Bash
 
-- Ubuntu Linux, GCC, C11/GNU11 and Make
-- POSIX/Linux process APIs: `fork()`, `pipe()`, `read()`, `write()`, `close()`, `waitpid()`, signals and file I/O
+Install build tools:
 
-## Planned usage
+    sudo apt update
+    sudo apt install build-essential make
 
-```bash
-make
-./jobrunner -j jobs.txt -w 4 -o results.txt
-```
+## Build and run
 
-This is the planned CLI; the final README and `--help` must reflect the actual implementation.
+    make
+    ./jobrunner --help
+    ./jobrunner -j tests/jobs.txt -w 4 -o results.txt
 
-## Required job types
+Worker count must be between 1 and 8. Each job line uses the format ID TYPE ARGUMENT:
 
-- `PRIME n`: count primes in 1..n.
-- `SUM file`: sum integer values in a text file.
-- `SLEEP s`: sleep for the specified number of seconds.
+    # ID TYPE ARGUMENT
+    1 PRIME 200000
+    2 SUM tests/numbers.txt
+    3 SLEEP 2
 
-## Core behaviour
+- PRIME n counts primes in the inclusive range 1..n (maximum 10,000,000).
+- SUM file adds whitespace-separated signed 64-bit integers in a text file. The path is relative to the current working directory and must fit in 47 characters.
+- SLEEP seconds pauses for 0..3600 seconds.
 
-1. Read and validate jobs.
-2. Start 1–8 worker child processes.
-3. Send fixed-size job records (at most 64 bytes) through a shared job pipe.
-4. Return fixed-size result records through a separate result pipe.
-5. Record job ID, worker PID, result and elapsed time.
-6. Detect worker termination with `waitpid()` and replace workers while undispatched work remains.
-7. Report jobs with no valid result received.
-8. Close descriptors and reap all children during shutdown.
+Blank lines and lines beginning with # are ignored. IDs must be unique positive 32-bit integers.
+
+## Test
+
+    make test
+
+The suite exercises worker counts 1, 2, 4 and 8; a 300-job stress run; all job types; empty input; duplicate IDs; SUM errors; worker crash/replacement; missing-result reporting; and shutdown.
+
+## Worker recovery demo
+
+    JOBRUNNER_TEST_CRASH_JOB=2 ./jobrunner -j tests/recovery_jobs.txt -w 2 -o recovery-results.txt
+
+This test-only environment variable makes the worker that consumes job 2 exit before returning a result. The manager should detect the exit, start a replacement, continue remaining work and report job 2 as missing. Exit status 2 is expected because one submitted job has no result.
 
 ## Failure semantics
 
-A worker may die after taking a job but before returning its result. The manager must report jobs with no received result. Do not claim exactly-once execution or guaranteed retry of an ambiguous in-flight job unless a separately designed and tested acknowledgement/retry protocol is implemented.
+A worker can die after taking a job but before sending its result. The manager can identify that a result is missing, but cannot know whether the operation completed just before the worker died. This implementation reports missing jobs; it does not claim exactly-once execution or automatically retry ambiguous in-flight jobs.
+
+## Clean
+
+    make clean

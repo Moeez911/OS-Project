@@ -1,27 +1,49 @@
-# Testing Plan
+# Testing and Verification
 
-Record actual commands and outputs after implementation. Do not mark a test passed unless it was run.
+## Build and test
 
-## Required scenarios
+    make clean
+    make
+    make test
 
-- [ ] Build with compiler warnings enabled.
-- [ ] PRIME, SUM and SLEEP return correct results.
-- [ ] Worker counts 1, 2, 4 and 8.
-- [ ] Empty job file.
-- [ ] Invalid syntax, duplicate IDs and unknown job type.
-- [ ] Missing/malformed SUM file.
-- [ ] Worker failure while undispatched work remains.
-- [ ] Missing-result reporting for an interrupted in-flight job.
-- [ ] Clean shutdown and complete child reaping.
-- [ ] Timeout-based deadlock checks.
+The project was compiled in a Linux environment with GCC 14.2.0. The build was also tested with -Werror and AddressSanitizer/UndefinedBehaviorSanitizer enabled.
 
-## Manual failure demonstration
+## Automated coverage
 
-1. Prepare a workload with a long-running SLEEP job and enough additional jobs to keep work undispatched.
-2. Identify a worker PID from manager output.
-3. In another terminal, run `kill -9 <worker-pid>`.
-4. Confirm the manager detects and reaps the worker, then starts a replacement while undispatched work remains.
-5. Confirm the final summary lists submitted jobs for which no result arrived.
-6. Confirm the manager exits and no worker child remains.
+- Normal execution with 1, 2, 4 and 8 workers.
+- PRIME, SUM and SLEEP result values.
+- A 300-job stress run to exercise result-pipe buffering.
+- Empty input and clean worker shutdown.
+- Duplicate job ID rejection.
+- Missing SUM file returned as a job-level error result.
+- Malformed SUM input returned as a job-level error result.
+- Deterministic worker termination before a result is sent.
+- Replacement worker creation.
+- Missing-result reporting.
+- Worker process cleanup after test runs.
 
-Only perform after worker PIDs are visible in program output. Record the actual output in the final report.
+The automated suite prints a single success line only after these checks complete.
+
+## Test-only failure injection
+
+    JOBRUNNER_TEST_CRASH_JOB=2 ./jobrunner -j tests/recovery_jobs.txt -w 2 -o recovery-results.txt
+
+The worker that reads job 2 exits with status 86 before sending a result. The manager should detect the exit, start a replacement and complete the other jobs. The final summary should report 4/5 results and list job 2 as missing. Exit status 2 is expected for this deliberately incomplete run.
+
+Do not set JOBRUNNER_TEST_CRASH_JOB during normal execution.
+
+## Manual SIGKILL test
+
+Start a workload with long SLEEP operations and enough jobs. Identify a worker PID from manager output. From another terminal, run:
+
+    kill -9 <worker-pid>
+
+The manager should report abnormal termination and create a replacement when work remains. The final missing-job report depends on whether the killed worker sent its result before termination.
+
+## Performance comparison
+
+Run the same CPU-heavy job file with 1, 2, 4 and 8 workers and record elapsed time. Multi-process execution is not guaranteed to be faster for small tasks because process creation, scheduling and IPC have overhead.
+
+## Evidence integrity
+
+Only call a scenario passed after executing it. Preserve terminal output or screenshots if the instructor asks for evidence. Never invent expected output and present it as measured output.

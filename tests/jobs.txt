@@ -1,0 +1,7 @@
+# ID TYPE ARGUMENT
+1 PRIME 200000
+2 SUM tests/numbers.txt
+3 SLEEP 1
+4 PRIME 50000
+5 SUM tests/numbers2.txt
+6 SLEEP 0

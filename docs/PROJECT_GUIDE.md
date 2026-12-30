@@ -1,199 +1,175 @@
-# M6 Project Guide — Multi-Process Job Runner with Worker Recovery
+# M6 — Multi-Process Job Runner with Worker Recovery
 
-## 1. What are we building?
+## 1. Project summary
 
-A command-line application that executes independent jobs using multiple Linux processes.
+This Linux command-line application executes independent jobs using child processes. The original process is the manager. It creates a configurable worker pool, gives workers jobs through a shared pipe, receives results through a second pipe, records results and supervises worker termination.
 
-- **Manager:** reads jobs, creates workers, sends work, receives results, records output, monitors child processes and coordinates shutdown.
-- **Worker:** a child created by `fork()`. It reads a job, performs the operation and returns a result.
+The project demonstrates process creation, inter-process communication (IPC), process lifecycle management, failure detection and resource cleanup.
 
-This demonstrates process creation, inter-process communication (IPC), process lifecycle management, failure detection and clean shutdown.
+## 2. Problem being solved
 
-## 2. Required behaviour from the M6 brief
+A single process can execute a collection of independent jobs one after another. This project distributes independent jobs among several child processes so different jobs can run concurrently. A manager process remains responsible for coordinating and monitoring the workers.
 
-1. A text file with one job per line: job number, job type and argument.
-2. At least three operations:
-   - `PRIME n`: count primes up to and including n.
-   - `SUM file`: add numbers in a file.
-   - `SLEEP s`: wait for s seconds.
-3. Manager creates K workers, where K is configurable from 1 to 8, using `fork()`.
-4. One job pipe is shared by workers. Job records are fixed-size and 64 bytes or less; each record is consumed by one worker.
-5. A second pipe carries fixed-size result records back to the manager.
-6. Results file records job number, worker PID, result and elapsed time for every result received.
-7. Detect worker termination with `waitpid()`, inspect exit status and start a replacement worker.
-8. At the end, list jobs for which no result was received.
-9. Clean shutdown: close the job pipe, let workers exit, wait for them all and report how many jobs each worker completed.
+The second challenge is worker failure. A worker may terminate unexpectedly. The manager must detect and reap the dead child, start a replacement when work may remain, and report any job for which no result arrived.
 
-## 3. End-to-end workflow
+## 3. Architecture
 
-1. The manager parses and validates each job line.
-2. It converts each job into a fixed-size record.
-3. The manager writes the record to the job pipe.
-4. One worker reads that record and executes it.
-5. The worker builds a result record with job ID, PID, status, result and elapsed time.
-6. The worker writes that record to the result pipe.
-7. The manager reads the record, matches it to the original job ID, marks the job as having a result and appends a human-readable line to the results file.
-8. The manager detects child termination with `waitpid()`. If a worker died while undispatched jobs remain, it starts a replacement.
-9. Once all jobs are dispatched, the manager closes its job-pipe write end. Workers consume queued records, observe EOF and exit.
-10. The manager drains result records, reaps all children and prints the final summary.
+    jobs.txt
+       |
+       v
+    +-----------------------------+
+    |        MANAGER PROCESS      |
+    | parse / dispatch            |
+    | poll / collect results      |
+    | waitpid / worker recovery   |
+    | write results.txt           |
+    +-----------------------------+
+       |                       ^
+       | Job pipe              | Result pipe
+       v                       |
+    +----------+----------+----------+
+    |          |          |          |
+    v          v          v          v
+  Worker 1  Worker 2  Worker 3  Worker K
 
-## 4. IPC design and correctness
+There are two unidirectional pipes:
 
-### Job pipe
-- Create with `pipe()` before forking.
-- Manager writes; all workers read.
-- Job records must be <= 64 bytes.
-- Use a fixed-size structure and validate its size at compile time.
-- Handle `EINTR`, partial reads and EOF.
-- Close unused descriptors in each process. Workers close the write end; manager closes the read end.
+- Job pipe: manager writes fixed-size JobRecord structures; all workers share the read end.
+- Result pipe: workers write fixed-size ResultRecord structures; the manager owns the read end.
 
-### Result pipe
-- Workers write; manager reads.
-- Keep each result record <= `PIPE_BUF` and issue one write per record so concurrent workers cannot interleave records when the write is within the atomicity limit.
-- Reads still need an exact-record routine because a pipe is a byte stream and reads can be short.
-- Workers close the read end; manager closes the write end.
-- Format fields explicitly; do not print binary structures as strings.
+The manager keeps the job-pipe read descriptor open so replacement workers can inherit it through fork(). Each worker closes pipe ends it does not use. The manager keeps the result-pipe write end open while replacements may still be created, then closes it after all children exit.
 
-### Descriptor inheritance
-After `fork()`, children inherit open descriptors. Every process must close pipe ends it does not use. An unnecessary open write descriptor can prevent readers from seeing EOF and cause a hang.
+## 4. Input format and operations
 
-## 5. Worker failure and honest semantics
+Each non-comment line contains a unique job ID, an operation and one argument.
 
-A worker may die after reading a job but before returning its result. The required specification asks the manager to detect worker failure, replace workers and list jobs with no result. It does not define exactly-once retry.
+    # ID TYPE ARGUMENT
+    1 PRIME 200000
+    2 SUM tests/numbers.txt
+    3 SLEEP 2
 
-Therefore:
-- Mark a job completed only when a valid result reaches the manager.
-- List every submitted job with no valid result at shutdown.
-- Start replacement workers while undispatched work remains.
-- Do not claim an in-flight job was automatically retried unless a separately designed and tested claim/ack protocol exists.
-
-An optional requeue mechanism may provide at-least-once execution but can duplicate work if the worker completed it before dying. Explain this trade-off if implemented.
-
-## 6. Suggested input format
-
-```text
-# job_id TYPE argument
-1 PRIME 200000
-2 SUM data/numbers.txt
-3 SLEEP 2
-4 PRIME 50000
-5 SLEEP 1
-```
-
-Ignore blank lines and comments. Reject duplicate IDs, unknown operations, missing/malformed arguments and paths that exceed the protocol capacity. Include line numbers in diagnostics. Document and enforce sensible numeric bounds.
-
-## 7. Suggested result format
-
-```text
-job_id=1 worker_pid=4120 type=PRIME result=17984 elapsed_ms=42 status=OK
-job_id=2 worker_pid=4121 type=SUM result=5230112 elapsed_ms=11 status=OK
-```
-
-The exact format may vary, but retain job ID, worker PID, result and elapsed time.
-
-## 8. Suggested repository structure
-
-```text
-OS-Project/
-├── README.md
-├── CODEX_TASK.md
-├── Makefile
-├── include/
-│   ├── protocol.h
-│   └── job_types.h
-├── src/
-│   ├── main.c
-│   ├── manager.c
-│   ├── worker.c
-│   ├── jobs.c
-│   ├── protocol.c
-│   └── util.c
-├── tests/
-├── scripts/
-│   └── run_demo.sh
-└── docs/
-    ├── PROJECT_GUIDE.md
-    ├── TESTING.md
-    ├── DESIGN.md
-    └── VIVA_GUIDE.md
-```
-
-This layout is a recommendation, not a requirement of the assignment.
-
-## 9. Suggested module responsibilities
-
-| Module | Responsibility |
+| Operation | Meaning |
 |---|---|
-| `main.c` | Parse CLI arguments and start the manager. |
-| `manager.c` | Load jobs, manage workers, dispatch work, collect results, detect failures and summarize. |
-| `worker.c` | Worker loop: read, execute and return result. |
-| `jobs.c` | PRIME, SUM and SLEEP operations. |
-| `protocol.c` | Fixed-size records and robust pipe I/O. |
-| `util.c` | Timing, validation and common error helpers. |
-| `protocol.h` | Shared job/result structures and constants. |
+| PRIME n | Count primes in the inclusive range 1..n; n is limited to 10,000,000. |
+| SUM file | Add whitespace-separated signed 64-bit integers from a text file. |
+| SLEEP s | Sleep for s seconds; s is limited to 3,600. |
+
+SUM paths are one token, have no whitespace and are limited to 47 characters. Paths are relative to the current working directory.
+
+## 5. Execution lifecycle
+
+1. main.c parses command-line options and validates worker count.
+2. The manager loads and validates the entire job file before forking.
+3. The manager opens the results file and creates two pipes.
+4. It creates K workers with fork().
+5. The manager sends an initial batch of jobs through the job pipe.
+6. A worker reads one job record, executes it, measures elapsed time and sends a result record.
+7. The manager uses poll() to wait for result-pipe activity. It decodes full result records, matches each result to its job ID and writes a human-readable line to results.txt.
+8. The manager periodically calls waitpid(..., WNOHANG). An abnormal exit is recorded and a replacement is created if work may remain and the live worker count is below K.
+9. When all jobs have been dispatched, the manager closes the job-pipe write end. Workers finish queued jobs and then observe EOF.
+10. The manager reaps all workers, closes its own result-pipe write descriptor, drains remaining results and prints worker statistics and missing jobs.
+
+## 6. What happens when a worker crashes?
+
+waitpid() returns the PID and exit status of the terminated child. The manager marks that worker as no longer alive. If work may remain and the number of live workers is below the configured pool size, it starts a replacement.
+
+The manager tracks dispatched jobs and received results, not a guessed worker-to-job assignment. All workers read from the same job pipe, so the manager does not know which worker consumed a pending record until a result identifies the job ID.
+
+At final reporting, every dispatched job without a valid result is listed as missing. A worker may die after performing an operation but before sending its result. Without a durable acknowledgement protocol, the manager cannot know whether the operation completed. This implementation does not promise exactly-once execution and does not automatically retry ambiguous in-flight jobs.
+
+## 7. IPC record formats
+
+### JobRecord
+
+The job record is exactly 64 bytes on the target Linux ABI:
+
+| Field | Type | Purpose |
+|---|---|---|
+| job_id | uint32_t | Unique job identifier |
+| type | uint32_t | PRIME, SUM or SLEEP code |
+| numeric_arg | int64_t | PRIME bound or SLEEP duration |
+| path[48] | char[48] | SUM file path; unused for other types |
+
+A compile-time assertion prevents the structure from exceeding the assignment's 64-byte limit.
+
+### ResultRecord
+
+| Field | Type | Purpose |
+|---|---|---|
+| job_id | uint32_t | Original job identifier |
+| worker_pid | int32_t | PID of the worker returning the result |
+| type | uint32_t | Original job type |
+| status | int32_t | Zero for success; errno-style code for an error |
+| value | int64_t | Prime count, sum or sleep duration |
+| elapsed_ns | uint64_t | Execution time in nanoseconds |
+| message[80] | char[80] | Human-readable status |
+
+The result record is smaller than PIPE_BUF. Each worker writes one complete record in one write() call so concurrent writers cannot interleave records. The manager still buffers bytes until a complete record is available because a pipe is a byte stream.
+
+## 8. Source code map
+
+| File | Responsibility |
+|---|---|
+| src/main.c | Parse -j, -w, -o and --help. |
+| src/manager.c | Parse jobs, create pipes/workers, dispatch, collect results, detect failures, replace workers and report. |
+| src/worker.c | Worker loop: read a job, execute it and write a result. |
+| src/jobs.c | Prime sieve, integer summation and sleep implementation. |
+| src/protocol.c | Fixed-record pipe I/O, monotonic clock and operation names. |
+| include/jobrunner.h | Shared records, constants and function declarations. |
+
+## 9. Important functions
+
+- main(): validates CLI options and calls manager_run().
+- manager_run(): owns descriptors and the manager lifecycle.
+- load_jobs(): validates job lines before workers are started.
+- spawn_worker(): calls fork(); the child enters worker_loop(), and the parent records the PID.
+- dispatch_one(): converts a parsed job into JobRecord and writes it to the job pipe.
+- worker_loop(): receives jobs, calls execute_job() and sends results.
+- execute_job(): selects the operation and measures duration.
+- run_prime(): uses the Sieve of Eratosthenes.
+- run_sum(): parses signed integers and detects invalid tokens and 64-bit overflow.
+- run_sleep(): uses nanosleep(), resuming after EINTR.
+- reap_and_recover(): calls waitpid() and creates replacement workers after abnormal exits.
+- consume_result_record(): matches a result to the job, updates worker statistics and writes results.
 
 ## 10. OS concepts and where they are used
 
-- **Process:** manager and each worker have separate address spaces.
-- **`fork()`:** creates worker child processes.
-- **Pipe:** kernel byte stream for manager-to-worker jobs and worker-to-manager results.
-- **IPC:** communication between separate processes using those pipes.
-- **`waitpid()`:** collect child termination status and prevent zombies.
-- **Exit status:** distinguish normal exit from signal termination.
-- **File I/O:** read job definitions and persist results.
-- **Signals:** failure testing can use `kill -9`, which cannot be caught or handled by the target.
-- **Synchronization:** coordinate worker lifecycle and pipe protocols. Do not add pthread mutexes or semaphores without a genuine shared-thread requirement; M6 is primarily process- and pipe-based.
+| Concept / API | Use in this project |
+|---|---|
+| Process | Manager and workers have separate address spaces. |
+| fork() | Creates worker child processes. |
+| Pipe / IPC | Transfers jobs and results between processes. |
+| read() | Workers receive jobs; manager receives results. |
+| write() | Manager sends jobs; workers send results. |
+| close() | Releases descriptors and allows EOF to reach readers. |
+| waitpid() | Reaps children, obtains exit status and prevents zombies. |
+| Exit status / signals | Distinguishes normal exit from crash or signal termination. |
+| poll() | Waits for result-pipe activity with a timeout. |
+| fcntl() | Makes result-pipe reads nonblocking. |
+| sigaction() | Handles manager SIGINT/SIGTERM and ignores SIGPIPE. |
+| kill() | Sends SIGTERM to workers during manager shutdown. |
+| clock_gettime() | Measures duration with a monotonic clock. |
+| nanosleep() | Implements SLEEP jobs. |
+| File I/O | Reads job definitions and SUM data, then writes result records. |
 
-## 11. Planned CLI
+## 11. Build and run
 
-```bash
-make
-./jobrunner --help
-./jobrunner -j jobs.txt -w 4 -o results.txt
-```
+    make
+    ./jobrunner --help
+    ./jobrunner -j tests/jobs.txt -w 4 -o results.txt
 
-The final README must match the actual implemented options.
+Worker count must be 1..8.
 
-## 12. Testing plan
+## 12. Failure-recovery demonstration
 
-Test:
-1. One worker and each operation.
-2. Mixed jobs with multiple workers.
-3. Worker counts 1, 2, 4 and 8.
-4. Empty job file.
-5. Invalid syntax, duplicate IDs and unknown job type.
-6. Missing/malformed SUM file.
-7. PRIME boundary cases and SUM positive/negative/zero values.
-8. SLEEP with a valid duration.
-9. Kill a worker during a long job with `kill -9 <worker_pid>`; confirm detection and replacement while undispatched work remains.
-10. Confirm jobs without results are reported.
-11. Confirm normal shutdown reaps all children.
-12. Use timeouts to detect hangs and deadlocks.
+    JOBRUNNER_TEST_CRASH_JOB=2 ./jobrunner -j tests/recovery_jobs.txt -w 2 -o recovery-results.txt
 
-Compare elapsed time for identical workloads with 1, 2, 4 and 8 workers. Do not promise linear speed-up.
+This opt-in test hook makes the worker that consumes job 2 exit with status 86 before writing a result. The manager should detect the exit, start a replacement, continue remaining work and report job 2 as missing. Exit status 2 is expected for this intentionally incomplete run.
 
-## 13. Common mistakes
+## 13. Limitations and future work
 
-- Forgetting to close unused pipe ends.
-- Assuming a single `read()` returns a complete record.
-- Allowing workers to write partial/unframed results concurrently.
-- Blocking forever while waiting for a worker that has died.
-- Calling `waitpid()` only once when multiple children may have exited.
-- Counting dispatch as successful completion.
-- Claiming an ambiguous in-flight job was retried.
-- Leaving children unreaped during shutdown.
-
-## 14. Completion checklist
-
-- [ ] Parse and validate jobs.
-- [ ] Configure 1–8 workers.
-- [ ] Create workers using `fork()`.
-- [ ] Fixed job records <= 64 bytes.
-- [ ] Job pipe and separate result pipe.
-- [ ] PRIME, SUM and SLEEP.
-- [ ] Results include job ID, worker PID, result and elapsed time.
-- [ ] Detect exits with `waitpid()`.
-- [ ] Start replacements when needed.
-- [ ] Report missing results and per-worker counts.
-- [ ] Correct descriptor closure and child reaping.
-- [ ] Ubuntu Makefile, README, tests and report.
+- This is an educational local process pool, not a production distributed task broker.
+- SUM paths are limited to 47 characters because of the fixed job-record format.
+- Ambiguous in-flight jobs are reported, not automatically retried.
+- A future extension could add job claims and acknowledgements with at-least-once retry semantics. That may duplicate work and would need explicit idempotency handling.
+- More workers do not guarantee a faster result. Process startup, IPC and workload size affect performance.
