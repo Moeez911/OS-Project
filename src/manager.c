@@ -479,8 +479,12 @@ int manager_run(const ManagerOptions *options)
         perror(options->results_path);
         goto cleanup;
     }
-    if (pipe(job_pipe) != 0 || pipe(result_pipe) != 0) {
-        perror("pipe");
+    if (pipe(job_pipe) != 0) {
+        perror("pipe job");
+        goto cleanup;
+    }
+    if (pipe(result_pipe) != 0) {
+        perror("pipe result");
         goto cleanup;
     }
     result_flags = fcntl(result_pipe[0], F_GETFL, 0);

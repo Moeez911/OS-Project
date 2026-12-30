@@ -43,7 +43,7 @@ Blank lines and lines beginning with # are ignored. IDs must be unique positive 
 
     make test
 
-The suite exercises worker counts 1, 2, 4 and 8; a 300-job stress run; all job types; empty input; duplicate IDs; SUM errors; worker crash/replacement; missing-result reporting; and shutdown.
+The suite exercises worker counts 1, 2, 4 and 8; a 300-job stress run; all job types; empty input; duplicate IDs; SUM errors; injected and real worker failure/replacement; missing-result reporting; manager interruption and worker cleanup; and pipe setup failure cleanup.
 
 ## Worker recovery demo
 
@@ -54,6 +54,10 @@ This test-only environment variable makes the worker that consumes job 2 exit be
 ## Failure semantics
 
 A worker can die after taking a job but before sending its result. The manager can identify that a result is missing, but cannot know whether the operation completed just before the worker died. This implementation reports missing jobs; it does not claim exactly-once execution or automatically retry ambiguous in-flight jobs.
+
+## Pipe and signal hardening
+
+Workers restore default SIGINT and SIGTERM dispositions after `fork()`, so manager shutdown can terminate and reap them. Job and result records are each sent with one write no larger than `PIPE_BUF`; the manager buffers result bytes until complete records are available and rejects a partial record only after result-pipe EOF. Pipe setup errors use the manager cleanup path to close every descriptor that was opened.
 
 ## Clean
 
