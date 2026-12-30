@@ -14,7 +14,7 @@ The manager matches results by job ID. It does not guess which worker consumed a
 
 ## Event loop and dispatch
 
-The manager initially sends up to K jobs. It then waits for result-pipe activity with poll() and a short timeout. Each result received gives the manager an opportunity to dispatch another job. The timeout lets it call waitpid(..., WNOHANG) periodically, even when no result has arrived.
+The manager initially sends up to K jobs. It then waits for result-pipe activity with poll() and a short timeout. Each result received gives the manager an opportunity to dispatch another job. The timeout lets it call waitpid(..., WNOHANG) periodically, even when no result has arrived. Each JobRecord is sent by one write() call. JobRecord is compile-time checked to fit within PIPE_BUF, and any short write is treated as an error rather than resumed with a second write that could split framing.
 
 If a worker exits abnormally while work may remain, and the live-worker count is below K, the manager creates a replacement. A replacement also receives access to the shared job pipe.
 
@@ -26,7 +26,7 @@ A blocking read on the result pipe alone could leave the manager asleep if a wor
 
 ## Fixed-size IPC protocol
 
-A pipe is a byte stream, not a message queue. Fixed-size structures give the application a predictable protocol. JobRecord is at most 64 bytes. ResultRecord is smaller than PIPE_BUF, and each worker emits it with one write() call. The manager buffers read bytes until a full result record is available.
+A pipe is a byte stream, not a message queue. Fixed-size structures give the application a predictable protocol. Both JobRecord and ResultRecord are compile-time checked to fit within PIPE_BUF. Writers send one complete record per write() call. The manager buffers result bytes across reads until a complete record is available. Any leftover bytes are rejected only when result-pipe EOF confirms the stream has ended.
 
 ## Descriptor ownership
 
@@ -46,10 +46,11 @@ No exactly-once guarantee is claimed. Retrying ambiguous in-flight work can dupl
 ## Error handling
 
 - Invalid job input is rejected before worker creation.
+- If either pipe creation or result-pipe configuration fails, the common cleanup path closes every descriptor that was opened before returning.
 - A job-specific failure, such as a missing SUM file, is returned as an error result.
 - A worker-level failure is detected using waitpid().
 - Unexpected or duplicate result records are treated as a protocol error.
-- Manager interruption stops dispatch, closes the job pipe, sends SIGTERM to live workers and reaps children.
+- Manager interruption stops dispatch, closes the job pipe, sends SIGTERM to live workers and reaps children. Each worker restores default SIGINT and SIGTERM dispositions after fork(), so inherited manager handlers cannot prevent termination.
 
 ## Exit codes
 

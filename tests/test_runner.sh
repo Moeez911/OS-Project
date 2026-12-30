@@ -52,6 +52,72 @@ grep -q 'Worker failure detected; starting a replacement' "$TMP/recovery.log" ||
 grep -q 'Jobs without a received result:.*2' "$TMP/recovery.log" || fail "missing job 2 not reported"
 grep -q 'Results received: 4/5' "$TMP/recovery.log" || fail "recovery result count incorrect"
 
+# Kill a live worker while the manager still has jobs to dispatch. The manager
+# must reap it, start a replacement, and report the in-flight job as missing.
+cat > "$TMP/sigkill.jobs" <<'JOBS'
+1 SLEEP 2
+2 SLEEP 0
+3 SLEEP 0
+4 SLEEP 0
+5 SLEEP 0
+JOBS
+./jobrunner -j "$TMP/sigkill.jobs" -w 1 -o "$TMP/sigkill.results" >"$TMP/sigkill.log" 2>&1 &
+manager_pid=$!
+worker_pid=""
+for _ in $(seq 1 100); do
+    worker_pid=$(sed -n 's/^\[Manager\] Started worker PID \([0-9][0-9]*\)$/\1/p' "$TMP/sigkill.log" | head -n 1)
+    [[ -n "$worker_pid" ]] && break
+    sleep 0.02
+done
+[[ -n "$worker_pid" ]] || fail "worker did not start for SIGKILL recovery test"
+kill -KILL "$worker_pid" || fail "could not SIGKILL worker"
+set +e
+wait "$manager_pid"
+status=$?
+set -e
+[[ "$status" -eq 2 ]] || fail "SIGKILL recovery should report one missing result (got $status)"
+grep -q 'terminated by signal 9' "$TMP/sigkill.log" || fail "SIGKILL was not detected"
+grep -q 'Worker failure detected; starting a replacement' "$TMP/sigkill.log" || fail "SIGKILL replacement was not started"
+grep -q 'Jobs without a received result:.*1' "$TMP/sigkill.log" || fail "SIGKILLed job was not reported missing"
+grep -q 'Results received: 4/5' "$TMP/sigkill.log" || fail "SIGKILL recovery accounting incorrect"
+
+# Interrupt the manager during a long job. Its child must use the default
+# SIGTERM disposition, be reaped promptly, and disappear before the manager exits.
+cat > "$TMP/interrupt.jobs" <<'JOBS'
+1 SLEEP 30
+2 SLEEP 0
+JOBS
+./jobrunner -j "$TMP/interrupt.jobs" -w 1 -o "$TMP/interrupt.results" >"$TMP/interrupt.log" 2>&1 &
+manager_pid=$!
+worker_pid=""
+for _ in $(seq 1 100); do
+    worker_pid=$(sed -n 's/^\[Manager\] Started worker PID \([0-9][0-9]*\)$/\1/p' "$TMP/interrupt.log" | head -n 1)
+    [[ -n "$worker_pid" ]] && break
+    sleep 0.02
+done
+[[ -n "$worker_pid" ]] || fail "worker did not start for interruption test"
+kill -TERM "$manager_pid" || fail "could not interrupt manager"
+(sleep 3; kill -KILL "$manager_pid" 2>/dev/null || true) &
+watchdog_pid=$!
+set +e
+wait "$manager_pid"
+status=$?
+set -e
+kill "$watchdog_pid" 2>/dev/null || true
+wait "$watchdog_pid" 2>/dev/null || true
+[[ "$status" -eq 130 ]] || fail "interrupted manager should return 130 (got $status)"
+[[ ! -e "/proc/$worker_pid" ]] || fail "worker remains after manager interruption"
+grep -q 'Interrupt received; stopping dispatch and terminating workers' "$TMP/interrupt.log" || fail "manager interruption was not handled"
+
+# Force creation of the second pipe to fail (fd 3 is results, 4 and 5 are the
+# first pipe). The manager must fail promptly and run its common cleanup path.
+set +e
+(ulimit -n 6; ./jobrunner -j tests/jobs.txt -w 1 -o "$TMP/pipe-failure.results") >"$TMP/pipe-failure.log" 2>&1
+status=$?
+set -e
+[[ "$status" -ne 0 ]] || fail "manager accepted a failed result-pipe setup"
+grep -q 'pipe result' "$TMP/pipe-failure.log" || fail "result-pipe setup failure was not diagnosed"
+
 if pgrep -x jobrunner >/dev/null 2>&1; then
     fail "jobrunner process remains after tests"
 fi

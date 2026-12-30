@@ -37,7 +37,7 @@ There are two unidirectional pipes:
 - Job pipe: manager writes fixed-size JobRecord structures; all workers share the read end.
 - Result pipe: workers write fixed-size ResultRecord structures; the manager owns the read end.
 
-The manager keeps the job-pipe read descriptor open so replacement workers can inherit it through fork(). Each worker closes pipe ends it does not use. The manager keeps the result-pipe write end open while replacements may still be created, then closes it after all children exit.
+The manager keeps the job-pipe read descriptor open so replacement workers can inherit it through fork(). Each worker closes pipe ends it does not use. The manager keeps the result-pipe write end open while replacements may still be created, then closes it after all children exit. If pipe creation or result-pipe setup fails, the manager's common cleanup path closes every descriptor opened so far.
 
 ## 4. Input format and operations
 
@@ -64,7 +64,7 @@ SUM paths are one token, have no whitespace and are limited to 47 characters. Pa
 4. It creates K workers with fork().
 5. The manager sends an initial batch of jobs through the job pipe.
 6. A worker reads one job record, executes it, measures elapsed time and sends a result record.
-7. The manager uses poll() to wait for result-pipe activity. It decodes full result records, matches each result to its job ID and writes a human-readable line to results.txt.
+7. The manager uses poll() to wait for result-pipe activity. It accumulates bytes across reads until full result records are available, matches each result to its job ID and writes a human-readable line to results.txt. A trailing partial record is rejected only after EOF.
 8. The manager periodically calls waitpid(..., WNOHANG). An abnormal exit is recorded and a replacement is created if work may remain and the live worker count is below K.
 9. When all jobs have been dispatched, the manager closes the job-pipe write end. Workers finish queued jobs and then observe EOF.
 10. The manager reaps all workers, closes its own result-pipe write descriptor, drains remaining results and prints worker statistics and missing jobs.
@@ -104,7 +104,7 @@ A compile-time assertion prevents the structure from exceeding the assignment's 
 | elapsed_ns | uint64_t | Execution time in nanoseconds |
 | message[80] | char[80] | Human-readable status |
 
-The result record is smaller than PIPE_BUF. Each worker writes one complete record in one write() call so concurrent writers cannot interleave records. The manager still buffers bytes until a complete record is available because a pipe is a byte stream.
+Both records are compile-time checked to fit within PIPE_BUF. Each writer sends one complete record in one write() call, and unexpected short writes are errors. The manager still buffers result bytes until a complete record is available because a pipe is a byte stream.
 
 ## 8. Source code map
 
@@ -152,6 +152,8 @@ The result record is smaller than PIPE_BUF. Each worker writes one complete reco
 | nanosleep() | Implements SLEEP jobs. |
 | File I/O | Reads job definitions and SUM data, then writes result records. |
 
+Workers restore default SIGINT and SIGTERM dispositions after fork(). This is needed because signal dispositions are inherited, and manager handlers only set a flag rather than terminating the worker.
+
 ## 11. Build and run
 
     make
@@ -171,5 +173,6 @@ This opt-in test hook makes the worker that consumes job 2 exit with status 86 b
 - This is an educational local process pool, not a production distributed task broker.
 - SUM paths are limited to 47 characters because of the fixed job-record format.
 - Ambiguous in-flight jobs are reported, not automatically retried.
+- The manager reports a failed worker's in-flight job as missing; the design does not identify and retry that exact job.
 - A future extension could add job claims and acknowledgements with at-least-once retry semantics. That may duplicate work and would need explicit idempotency handling.
 - More workers do not guarantee a faster result. Process startup, IPC and workload size affect performance.

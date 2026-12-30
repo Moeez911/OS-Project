@@ -43,10 +43,10 @@ One carries manager-to-worker jobs; the other carries worker-to-manager results.
 Inter-process communication: mechanisms for exchanging data between separate processes. This application uses anonymous pipes.
 
 **Q: What is PIPE_BUF?**  
-The maximum write size for which POSIX guarantees that writes to a pipe are atomic relative to other writers. The result structure is smaller than PIPE_BUF and is written with one write() call.
+The maximum write size for which POSIX guarantees that writes to a pipe are atomic relative to other writers. Both job and result records are compile-time checked against PIPE_BUF and each record is sent in one write() call.
 
 **Q: Does a pipe preserve messages?**  
-No. A pipe is a byte stream. The manager buffers bytes until it has a complete ResultRecord.
+No. A pipe is a byte stream. The manager carries bytes across reads until it has a complete ResultRecord. A trailing partial record is rejected only after EOF.
 
 **Q: Why close unused pipe ends?**  
 A reader sees EOF only when every descriptor referring to the pipe's write end has been closed. An inherited write descriptor can keep a reader blocked indefinitely.
@@ -81,6 +81,12 @@ If all pipe readers disappear, a write can generate SIGPIPE. Ignoring it lets th
 
 **Q: What happens on Ctrl+C?**  
 The manager stops dispatch, closes the job-pipe write end, sends SIGTERM to live workers, waits for them and exits with status 130.
+
+**Q: Why do workers restore default SIGTERM handling?**
+Signal dispositions are inherited across fork(). The manager's SIGTERM handler only records an interruption flag; a worker that kept that handler could ignore the manager's cleanup signal and delay shutdown. The child restores SIGINT and SIGTERM to SIG_DFL before entering its worker loop.
+
+**Q: What happens if pipe setup fails?**
+The manager keeps descriptors initialized to -1 and uses its common cleanup path. That path closes every pipe end that was successfully opened, terminates and reaps any started workers, and closes the results file.
 
 ## Job implementation
 

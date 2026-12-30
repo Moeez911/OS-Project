@@ -13,9 +13,12 @@
 
 _Static_assert(sizeof(ResultRecord) <= PIPE_BUF,
                "ResultRecord must fit in one atomic pipe write");
+_Static_assert(sizeof(JobRecord) <= PIPE_BUF,
+               "JobRecord must fit in one atomic pipe write");
 
 int write_job_record(int fd, const JobRecord *record)
 {
+    /* One write keeps a fixed-size job record indivisible among pipe readers. */
     for (;;) {
         ssize_t written = write(fd, record, sizeof(*record));
         if (written == (ssize_t)sizeof(*record)) return 0;
